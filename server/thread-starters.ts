@@ -7,6 +7,9 @@ const KEY = /^p_[\w-]{22}$/;
 const THREAD = /^[\w-]{1,128}$/;
 const MAX_ENTRIES = 50_000;
 
+/** A person `set` records; a marker such as nobody is not one, and a fork for nobody needs no owner on disk. */
+export const isThreadStarter = (person: string | null | undefined): person is string => typeof person === "string" && KEY.test(person);
+
 export class ThreadStarters {
   private readonly starters = new Map<string, string>();
   private readonly file: string;
@@ -62,15 +65,23 @@ export class ThreadStarters {
     writeFileAtomic(this.file, JSON.stringify(Object.fromEntries(this.starters)) + "\n", { mode: 0o600 });
   }
 
-  /** Record once; a thread keeps the person it was first opened for. */
-  set(threadId: string, person: string | undefined): void {
-    if (!person || !KEY.test(person) || !THREAD.test(threadId) || this.starters.has(threadId)) return;
-    this.starters.set(threadId, person);
-    while (this.starters.size > MAX_ENTRIES) this.starters.delete(this.starters.keys().next().value!);
+  /** Record once; a thread keeps the person it was first opened for. False when a person it was given is not on disk and
+   * was not recorded before, so a caller who must not lose the owner can refuse. */
+  set(threadId: string, person: string | undefined): boolean {
+    if (!person) return true;
+    if (!KEY.test(person) || !THREAD.test(threadId)) return false;
+    if (this.starters.has(threadId)) return true;
+    const staged = new Map(this.starters);
+    staged.set(threadId, person);
+    while (staged.size > MAX_ENTRIES) staged.delete(staged.keys().next().value!);
     try {
-      writeFileAtomic(this.file, JSON.stringify(Object.fromEntries(this.starters)) + "\n", { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(Object.fromEntries(staged)) + "\n", { mode: 0o600 });
     } catch (error) {
       console.warn(`thread starters: could not save ${this.file}: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
+    this.starters.clear();
+    for (const [thread, owner] of staged) this.starters.set(thread, owner);
+    return true;
   }
 }
