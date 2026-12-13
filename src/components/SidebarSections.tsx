@@ -5,10 +5,11 @@ import { holdOnScreen } from "@/lib/hold-on-screen";
 import { t } from "@/lib/i18n";
 import {
   departmentsIn,
+  dropHierarchicalSection,
+  hierarchicalSidebarSections,
   mergeSectionOrder,
-  moveSection,
+  moveHierarchicalSection,
   orderedSidebarSections,
-  placeSection,
   sameSectionOrder,
   sidebarLayoutInteractive,
   sidebarSectionCollapsed,
@@ -35,7 +36,7 @@ const SECTION_DRAG_TYPE = "application/x-openmausbot-sidebar-section";
  * heading to reorder them. Simple and Advanced each keep their own order, so a move in one leaves the other as it was.
  * With `departments`, the departments among them follow the workspace's order, the same on every device, and a move
  * saves it there; the built-in sections keep this device's places. */
-export function useSidebarSections({ simple, rail, density, query, label, sidebarRef, departments = null }: {
+export function useSidebarSections({ simple, rail, density, query, label, sidebarRef, departments = null, parents = {} }: {
   simple: boolean;
   rail: boolean;
   density: SidebarDensity;
@@ -43,6 +44,7 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
   label: (id: string) => string;
   sidebarRef: RefObject<HTMLElement | null>;
   departments?: DepartmentOrder | null;
+  parents?: Readonly<Record<string, string>>;
 }) {
   const [collapsedIds, setCollapsedIds] = useState<string[]>(() => loadCollapsedSections());
   const [savedOrder, setSavedOrder] = useState<string[]>(() => loadSectionOrder());
@@ -110,9 +112,11 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
     },
     arrange(natural: string[]) {
       const orderedIds = shared(orderedSidebarSections(natural, savedOrder));
-      const sectionIds = ownOrder ? shared(simpleOrderedSections(orderedIds, simpleOrder)) : orderedIds;
+      const flatIds = ownOrder ? shared(simpleOrderedSections(orderedIds, simpleOrder)) : orderedIds;
+      const hierarchy = hierarchicalSidebarSections(flatIds, parents, interactive ? collapsedIds : []);
+      const sectionIds = hierarchy.ids;
       const reorder = (id: string, next: string[]) => {
-        if (sameSectionOrder(next, sectionIds)) return;
+        if (sameSectionOrder(next, flatIds)) return;
         const saved = ownOrder ? simpleOrder : savedOrder;
         const merged = mergeSectionOrder(saved, next);
         if (interactive && !sameSectionOrder(merged, saved)) {
@@ -125,6 +129,7 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
       };
       return {
         sectionIds,
+        depth: hierarchy.depth,
         header: (id: string) => ({
           reorderable: interactive && sectionIds.length > 1,
           dragging: draggingId === id,
@@ -136,7 +141,7 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
             setDraggingId(id);
           },
           onDragEnd: resetDrag,
-          onMove: (direction: -1 | 1) => reorder(id, moveSection(sectionIds, id, direction)),
+          onMove: (direction: -1 | 1) => reorder(id, moveHierarchicalSection(flatIds, parents, id, direction)),
         }),
         zone: (id: string) => ({
           onDragOver: (event: DragEvent<HTMLElement>) => {
@@ -146,10 +151,16 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
               drag.current.over = null;
               return setDropTarget(null);
             }
+            const rect = event.currentTarget.getBoundingClientRect();
+            const place = event.clientY < rect.top + rect.height / 2 ? "before" as const : "after" as const;
+            // A place the hierarchy cannot keep gives the rows back unchanged: it takes no drop and shows no line.
+            if (sameSectionOrder(dropHierarchicalSection(flatIds, parents, drag.current.from, id, place), flatIds)) {
+              drag.current.over = null;
+              return setDropTarget(null);
+            }
             event.preventDefault();
             event.dataTransfer.dropEffect = "move";
-            const rect = event.currentTarget.getBoundingClientRect();
-            const over = { id, place: event.clientY < rect.top + rect.height / 2 ? "before" as const : "after" as const };
+            const over = { id, place };
             drag.current.over = over;
             setDropTarget(over);
           },
@@ -158,7 +169,7 @@ export function useSidebarSections({ simple, rail, density, query, label, sideba
             event.preventDefault();
             const from = event.dataTransfer.getData(SECTION_DRAG_TYPE) || event.dataTransfer.getData("text/plain") || drag.current.from;
             const over = drag.current.over;
-            if (from && over) reorder(from, placeSection(sectionIds, from, over.id, over.place));
+            if (from && over) reorder(from, dropHierarchicalSection(flatIds, parents, from, over.id, over.place));
             resetDrag();
           },
         }),

@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   activeBotsFirst,
+  hierarchicalSidebarSections,
   departmentsIn,
   BOT_CHATS_SECTION_ID,
   BOTS_SECTION_ID,
   CHANNELS_SECTION_ID,
   PINNED_SECTION_ID,
   UNREAD_SECTION_ID,
+  dropHierarchicalSection,
   mergeSectionOrder,
+  moveHierarchicalSection,
   moveSection,
   orderedSidebarSections,
   partitionSidebarBots,
@@ -36,6 +39,18 @@ import {
 } from "./sidebar-layout";
 
 describe("sidebar virtual sections", () => {
+  it("displays deep departments as a collapsible tree without an arbitrary depth cutoff", () => {
+    const names = Array.from({ length: 18 }, (_, index) => `D${index}`);
+    const ids = [BOTS_SECTION_ID, ...names.slice().reverse().map(userSectionId), CHANNELS_SECTION_ID];
+    const parents = Object.fromEntries(names.slice(1).map((name, index) => [name, names[index]!]));
+    const hierarchy = hierarchicalSidebarSections(ids, parents, []);
+    expect(hierarchy.ids).toEqual([BOTS_SECTION_ID, ...names.map(userSectionId), CHANNELS_SECTION_ID]);
+    expect(hierarchy.depth(userSectionId("D17"))).toBe(17);
+    expect(hierarchicalSidebarSections(ids, parents, [userSectionId("D2")]).ids).toEqual([
+      BOTS_SECTION_ID, userSectionId("D0"), userSectionId("D1"), userSectionId("D2"), CHANNELS_SECTION_ID,
+    ]);
+  });
+
   it("keeps reserved labels separate from identically named user sections", () => {
     for (const name of ["Pinned", "pinned", "channels", "bots", "bot-chats", "Bot Chats"]) {
       const id = userSectionId(name);
@@ -250,6 +265,54 @@ describe("sidebar section ordering", () => {
       BOT_CHATS_SECTION_ID,
       userSectionId("Work"),
     ]);
+  });
+
+  it("moves a department among its siblings and carries the whole subtree", () => {
+    const ids = [userSectionId("Root"), userSectionId("Child"), userSectionId("Other")];
+    const parents = { Child: "Root" };
+    expect(moveHierarchicalSection(ids, parents, userSectionId("Other"), -1)).toEqual([
+      userSectionId("Other"), userSectionId("Root"), userSectionId("Child"),
+    ]);
+    expect(moveHierarchicalSection(ids, parents, userSectionId("Root"), 1)).toEqual([
+      userSectionId("Other"), userSectionId("Root"), userSectionId("Child"),
+    ]);
+  });
+
+  it("moves a root department past a built-in section, and leaves a nested one among its siblings", () => {
+    const work = userSectionId("Work");
+    expect(moveHierarchicalSection([BOTS_SECTION_ID, work], {}, work, -1)).toEqual([work, BOTS_SECTION_ID]);
+    const nested = [BOTS_SECTION_ID, userSectionId("Root"), userSectionId("Child")];
+    expect(moveHierarchicalSection(nested, { Child: "Root" }, userSectionId("Child"), -1)).toBe(nested);
+  });
+
+  it("puts a moved department after the whole subtree of the department it passes", () => {
+    const ids = [userSectionId("Y"), userSectionId("T"), userSectionId("X"), userSectionId("C")];
+    expect(moveHierarchicalSection(ids, { C: "T" }, userSectionId("Y"), 1)).toEqual([
+      userSectionId("T"), userSectionId("C"), userSectionId("Y"), userSectionId("X"),
+    ]);
+  });
+
+  it("drops a department's whole subtree beside a sibling's, and nowhere the hierarchy would put it back", () => {
+    const ids = [userSectionId("Root"), userSectionId("Child"), userSectionId("Other")];
+    const parents = { Child: "Root" };
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Other"), userSectionId("Root"), "before")).toEqual([
+      userSectionId("Other"), userSectionId("Root"), userSectionId("Child"),
+    ]);
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Root"), userSectionId("Other"), "after")).toEqual([
+      userSectionId("Other"), userSectionId("Root"), userSectionId("Child"),
+    ]);
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Other"), userSectionId("Child"), "before")).toBe(ids);
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Child"), userSectionId("Root"), "after")).toBe(ids);
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Root"), userSectionId("Root"), "before")).toBe(ids);
+  });
+
+  it("drops a nested department among its own siblings only", () => {
+    const ids = [userSectionId("Root"), userSectionId("Child"), userSectionId("Second"), userSectionId("Other")];
+    const parents = { Child: "Root", Second: "Root" };
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Second"), userSectionId("Child"), "before")).toEqual([
+      userSectionId("Root"), userSectionId("Second"), userSectionId("Child"), userSectionId("Other"),
+    ]);
+    expect(dropHierarchicalSection(ids, parents, userSectionId("Child"), userSectionId("Other"), "after")).toBe(ids);
   });
 
   it("retains empty sections in their saved slot", () => {

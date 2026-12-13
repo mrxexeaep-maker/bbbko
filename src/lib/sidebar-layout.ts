@@ -303,6 +303,40 @@ export function moveSection(
   return result;
 }
 
+export function moveHierarchicalSection(
+  ids: SidebarSectionId[],
+  parents: Readonly<Record<string, string>>,
+  id: SidebarSectionId,
+  direction: -1 | 1,
+): SidebarSectionId[] {
+  const name = userSectionName(id);
+  if (name === null) return moveSection(ids, id, direction);
+  const present = new Set(ids);
+  const parent = parents[name];
+  const topLevel = !parent || !present.has(userSectionId(parent));
+  const layout = hierarchicalSidebarSections(ids, parents, []);
+  const hierarchy = layout.ids;
+  const siblings = hierarchy.filter(candidate => {
+    const candidateName = userSectionName(candidate);
+    if (candidateName === null) return topLevel;
+    const candidateParent = parents[candidateName];
+    return topLevel ? !candidateParent || !present.has(userSectionId(candidateParent)) : candidateParent === parent;
+  });
+  const siblingIndex = siblings.indexOf(id), destination = siblingIndex + direction;
+  if (siblingIndex < 0 || destination < 0 || destination >= siblings.length) return ids;
+  const subtree = (root: SidebarSectionId) => {
+    const index = hierarchy.indexOf(root), rootDepth = layout.depth(root);
+    let end = index + 1;
+    while (end < hierarchy.length && layout.depth(hierarchy[end]!) > rootDepth) end++;
+    return hierarchy.slice(index, end);
+  };
+  const moved = subtree(id), target = subtree(siblings[destination]!);
+  const result = hierarchy.filter(candidate => !moved.includes(candidate));
+  const targetIndex = result.indexOf(target[0]!);
+  result.splice(direction < 0 ? targetIndex : targetIndex + target.length, 0, ...moved);
+  return result;
+}
+
 export function placeSection(
   ids: SidebarSectionId[],
   fromId: SidebarSectionId,
@@ -314,6 +348,42 @@ export function placeSection(
   let destination = result.indexOf(targetId);
   if (place === "after") destination += 1;
   result.splice(destination, 0, fromId);
+  return result;
+}
+
+/** `fromId`'s whole subtree, dropped before or after `targetId`'s whole subtree. Only a target on `fromId`'s own level
+ * takes the drop: anywhere else the hierarchy puts the moved rows back where they were, so the drop would not show. */
+export function dropHierarchicalSection(
+  ids: SidebarSectionId[],
+  parents: Readonly<Record<string, string>>,
+  fromId: SidebarSectionId,
+  targetId: SidebarSectionId,
+  place: SectionDropPlace,
+): SidebarSectionId[] {
+  if (fromId === targetId) return ids;
+  const present = new Set(ids);
+  const level = (id: SidebarSectionId): string | null => {
+    const name = userSectionName(id);
+    const parent = name === null ? undefined : parents[name];
+    return parent && present.has(userSectionId(parent)) ? parent : null;
+  };
+  if (level(fromId) !== level(targetId)) return ids;
+  const layout = hierarchicalSidebarSections(ids, parents, []);
+  const hierarchy = layout.ids;
+  const subtree = (root: SidebarSectionId) => {
+    const index = hierarchy.indexOf(root);
+    if (index < 0) return [];
+    const rootDepth = layout.depth(root);
+    let end = index + 1;
+    while (end < hierarchy.length && layout.depth(hierarchy[end]!) > rootDepth) end++;
+    return hierarchy.slice(index, end);
+  };
+  const moved = subtree(fromId), target = subtree(targetId);
+  if (!moved.length || !target.length) return ids;
+  const result = hierarchy.filter((candidate) => !moved.includes(candidate));
+  const targetIndex = result.indexOf(target[0]!);
+  if (targetIndex < 0) return ids;
+  result.splice(place === "before" ? targetIndex : targetIndex + target.length, 0, ...moved);
   return result;
 }
 
@@ -357,6 +427,42 @@ export function mergeSectionOrder(
  * `departments` order. Built-in sections, and a department the workspace does not list, keep their places. */
 export function withDepartmentOrder(ids: SidebarSectionId[], departments: readonly string[]): SidebarSectionId[] {
   return reorderNamesStable(ids, departments.map(userSectionId));
+}
+
+export function hierarchicalSidebarSections(
+  ids: readonly SidebarSectionId[],
+  parents: Readonly<Record<string, string>>,
+  collapsed: readonly SidebarSectionId[],
+): { ids: SidebarSectionId[]; depth(id: SidebarSectionId): number } {
+  const present = new Set(ids);
+  const children = new Map<string, SidebarSectionId[]>();
+  for (const id of ids) {
+    const name = userSectionName(id);
+    if (name === null) continue;
+    const parent = parents[name];
+    if (!parent || !present.has(userSectionId(parent))) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(id);
+    children.set(parent, siblings);
+  }
+  const depths = new Map<SidebarSectionId, number>();
+  const folded = new Set(collapsed);
+  const result: SidebarSectionId[] = [];
+  const visit = (id: SidebarSectionId, depth: number, seen: Set<string>) => {
+    const name = userSectionName(id);
+    if (name === null || seen.has(name)) return;
+    result.push(id);
+    depths.set(id, depth);
+    if (folded.has(id)) return;
+    const nextSeen = new Set(seen).add(name);
+    for (const child of children.get(name) ?? []) visit(child, depth + 1, nextSeen);
+  };
+  for (const id of ids) {
+    const name = userSectionName(id);
+    if (name === null) result.push(id);
+    else if (!parents[name] || !present.has(userSectionId(parents[name]!))) visit(id, 0, new Set());
+  }
+  return { ids: result, depth: (id) => depths.get(id) ?? 0 };
 }
 
 /** The departments in `ids`, by name, in that order. */

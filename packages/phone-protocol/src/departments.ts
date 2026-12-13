@@ -53,6 +53,8 @@ export interface DepartmentBotDefaults {
 }
 
 export interface DepartmentMetaSnapshot {
+  /** Parent by child department name. Missing entries are root departments. */
+  parents?: Record<string, string>;
   /** People assigned to each department, keyed by department name. */
   members: Record<string, DepartmentPerson[]>;
   /** Workspace-level inter-department coordination policy. */
@@ -73,6 +75,7 @@ export const DEFAULT_DEPARTMENT_COORDINATION: DepartmentCoordination = {
 };
 
 export const EMPTY_DEPARTMENT_META: DepartmentMetaSnapshot = {
+  parents: {},
   members: {},
   coordination: { ...DEFAULT_DEPARTMENT_COORDINATION },
 };
@@ -218,6 +221,10 @@ export function filterDepartmentMeta(
   meta: DepartmentMetaSnapshot,
   visibleSections: ReadonlySet<string>,
 ): DepartmentMetaSnapshot {
+  const parents: Record<string, string> = Object.create(null);
+  for (const [section, parent] of Object.entries(meta.parents ?? {})) {
+    if (visibleSections.has(section) && visibleSections.has(parent)) parents[section] = parent;
+  }
   const members: Record<string, DepartmentPerson[]> = Object.create(null);
   for (const [section, list] of Object.entries(meta.members)) {
     if (visibleSections.has(section) && list.length > 0) members[section] = list;
@@ -229,6 +236,7 @@ export function filterDepartmentMeta(
   }
   const colors = Object.fromEntries(Object.entries(meta.colors ?? {}).filter(([section]) => visibleSections.has(section)));
   return {
+    ...(Object.keys(parents).length > 0 ? { parents } : {}),
     members,
     coordination: {
       ...(meta.coordination.reach ? { reach: meta.coordination.reach } : {}),
