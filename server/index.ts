@@ -239,7 +239,7 @@ import { openCodeProviderKeysAllowed, setOpenCodeProviderKeyPolicy } from "./dri
 import { attachmentNamesReady, forgetNotificationReader, liveAppRows, openCardRows, readMessageText, recallMessages, recentMessages, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing, logNotification, threadsWithCardsSince } from "./message-db.ts"; import { closeThreadRows, startThreadRows } from "./registry-dual.ts";
 import { briefCrossingLabel, claimRecallCrossings, recallCrossingLabel } from "./recall-disclosure.ts";
 import { parseSince, parseUntil, recentWork, recentWorkPrompt, turnOutcomeLine } from "./recent-work.ts";
-import { createChiefNotices, failedRequester, retriedMessage } from "./host/chief-notices.ts"; import { sessionHolds } from "./routine-recovery.ts"; import { dismissLeftoverPeerCards } from "./host/leftover-peer-cards.ts";
+import { createChiefNotices, failedRequester, retriedMessage } from "./host/chief-notices.ts"; import { automaticRecoveryBackup, retriedTurnWorksInFolder, retryThreadPreview, retryThreadPreviewText } from "./host/retry-preview.ts"; import { sessionHolds } from "./routine-recovery.ts"; import { dismissLeftoverPeerCards } from "./host/leftover-peer-cards.ts";
 import { createHandoffTicks } from "./handoff-ticks.ts"; import { IDLE_HTTP_SERVER } from "./due-timer.ts";
 
 const SESSION_READ_MAX_CHARS = 8_000;
@@ -6862,7 +6862,7 @@ function runtimeWorkPending(threadId: string): boolean {
         && coordinator.children(root.id).some(child => child.reply !== "none" && child.createdAt >= (root.startedAt ?? 0)))));
 }
 
-const { reportIncident, incidentRefused, retryThread } = createChiefNotices({
+const { reportIncident, incidentRefused, retryRefusal, retryThread } = createChiefNotices({
   store, notify, threadBusy, botAtThreadCapacity, startTurn, quietThread: (_botId, threadId) => proactive.fence.confines(threadId) || botApiThread(threadId), privateThread: (threadId) => teamHost.ownTurn(threadId), confined: outsideLineage.confinedWork, threadLanguage,
   assignerOf: (threadId) => coordinator.assignerOf(threadId), failedRequester: (threadId) => failedRequester(coordinator, threadId),
   threadSettling: (threadId) => settlingTurns.has(threadId), threadQueued: (botId, threadId) => queuedThreadPosition(botId, threadId) !== null,
@@ -13774,8 +13774,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // `toBotId`/`toThreadId`: the guard above reads bare botId/threadId as the caller's own identity.
         const botId = typeof body.toBotId === "string" ? body.toBotId : "";
         const threadId = typeof body.toThreadId === "string" ? body.toThreadId : "";
-        const note = typeof body.note === "string" ? body.note.trim() : "";
-        const target = store.bot(botId);
+        const note = typeof body.note === "string" ? body.note.trim() : ""; if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") return json(res, 400, { error: "dryRun must be a boolean" }); const target = store.bot(botId);
         if (!target || target.id === from.id) return json(res, 404, { error: "no such teammate" });
         if (!canManage(from, target)) {
           return json(res, 403, { error: "that bot is not on this Chief's team — call list_bots for the ones you can reach" });
@@ -13784,7 +13783,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const task = store.taskByThread(target.id, threadId);
         if (!task || (CLOUD_TEAM && !teamHost.readableFrom(fromThreadId)(threadId))) return json(res, 404, { error: "no such thread on that bot" });
         if (!outsideLineage.mayReach(fromThreadId, threadId)) return json(res, 403, { error: OUTSIDE_STAYS_HERE });
-        requireActiveInternalCapability();
+        requireActiveInternalCapability(); if (body.dryRun === true) { const fallbackReason = task.modelSelection ? modelGivesWay(task.modelSelection, target.modelSelection) : null, projected = store.projectBotForTask(target.id, threadId), turnEngine = turnSelection(target.id, threadId) ? registry.get(turnSelection(target.id, threadId)!.instanceId) : null, asked = questionRouting.answersInstead({ sender: from, senderThreadId: fromThreadId, senderNode: coordinator.node(internalCapability.roomHandoffId ?? internalCapability.generation), target, threadId, ...(internalCapability.delegatedThisTurn ? { sentThisTurn: internalCapability.delegatedThisTurn } : {}) });
+          const preview = retryThreadPreview({ chief: from, bot: target, task, store, coordinator, retryRefusal: retryRefusal(target.id, threadId), hold: botHolds.text(target.id, threadLanguage(threadId)) ?? starterCaps.pausedText(target.id, threadLanguage(threadId), threadId), canCoordinate: !store.groupByThread(fromThreadId), atCapacity: botAtThreadCapacity(target.id), groupTurnActive: Boolean(activeGroupTurnForBot(target.id)), modelFallback: fallbackReason ? { reason: fallbackReason, selection: target.modelSelection } : null, failover: limitFailovers.list().find((row) => row.botId === target.id && row.threadId === threadId) ?? null, automaticRecovery: automaticRecoveryBackup({ selection: projected?.modelSelection, backups: [...startupBackups(projected ?? target, cfg.automaticRecovery), ...(projected && quotaSwitchEnabled() ? (["engine", "model", "credits", "signed-out"] as const).flatMap((scope) => limitTakeover.previewBackups(target.id, projected.modelSelection, scope, approvalModeFor(projected)).backups) : [])], hasCwd: retriedTurnWorksInFolder({ pinned: task.cwd, keepsSession: Object.keys(task.resumeCursors).length > 0, pinsFolder: turnEngine !== null && supportsWorkspaceFiles(turnEngine.driverKind), privateOnly: cloudGuestOpened(threadId) || botApiThread(threadId) }), queuedSteered: hasQueuedSteeredMessages(target.id, threadId), enabled: (instanceId) => registry.get(instanceId)?.enabled === true, switchCheck: (candidate) => checkedTaskModelSwitch(projected!, candidate, false, false, true), refused: (instanceId) => { const to = registry.get(instanceId), current = registry.get(projected?.modelSelection.instanceId ?? ""); return !to || !current ? "The backup AI is unavailable." : policyModelRefusal(to) ?? recoveryCapabilityError({ driverKind: current.driverKind, capabilities: current.adapter.capabilities }, { driverKind: to.driverKind, capabilities: to.adapter.capabilities }) ?? null; } }), answersQuestion: asked ?? null }); return json(res, 200, { dryRun: true, preview, message: retryThreadPreviewText(preview) }); }
         let retried: "request" | "turn" | "queued";
         try {
           retried = await retryThread({ chief: from, bot: target, threadId, note, unattended: isUnattended(from.id, fromThreadId), ...(store.groupByThread(fromThreadId) ? {} : { coordinateBots }), ...(eventTurn(fromThreadId) ? { origin: OUTSIDE_EVENT } : {}) });
